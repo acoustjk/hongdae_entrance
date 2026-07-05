@@ -1,0 +1,13 @@
+# Rojo binary
+rojo.exe
+*.exe
+
+# Temp and backup files
+*.bak
+.DS_Store
+Thumbs.db
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class

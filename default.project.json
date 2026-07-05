@@ -1,0 +1,68 @@
+{
+  "name": "RobloxRhythm",
+  "tree": {
+    "$className": "DataModel",
+
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "Modules": {
+        "$path": "src/shared/Modules"
+      },
+      "RemoteEvents": {
+        "$className": "Folder",
+        "StartSong": {
+          "$className": "RemoteEvent"
+        },
+        "HitNote": {
+          "$className": "RemoteEvent"
+        },
+        "SelectRole": {
+          "$className": "RemoteEvent"
+        },
+        "ToggleReady": {
+          "$className": "RemoteEvent"
+        },
+        "UpdateLobbyStatus": {
+          "$className": "RemoteEvent"
+        },
+        "SyncGameStatus": {
+          "$className": "RemoteEvent"
+        },
+        "ShowRoleSelection": {
+          "$className": "RemoteEvent"
+        },
+        "PromptHireNPC": {
+          "$className": "RemoteEvent"
+        },
+        "LessonNPC": {
+          "$className": "RemoteEvent"
+        },
+        "RenameNPC": {
+          "$className": "RemoteEvent"
+        },
+        "SyncProgress": {
+          "$className": "RemoteEvent"
+        },
+        "SelectSong": {
+          "$className": "RemoteEvent"
+        },
+        "SelectDifficulty": {
+          "$className": "RemoteEvent"
+        }
+      }
+    },
+
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "$path": "src/server"
+    },
+
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "StarterCharacterScripts": {
+        "$className": "StarterCharacterScripts",
+        "$path": "src/client/StarterCharacterScripts"
+      }
+    }
+  }
+}
