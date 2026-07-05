@@ -96,6 +96,9 @@ local lastLobbyData = nil
 local miniCards = {}
 local rolePlayers = {}
 local judge
+local previewSound = nil
+local lastPreviewedSong = nil
+local previewMuted = false
 
 -- 유저 레벨 및 NPC 성장 데이터 클라이언트 캐시
 local myProgress = {
@@ -158,6 +161,14 @@ local existingPrompt = playerGui:FindFirstChild("RhythmPromptGui")
 if existingPrompt then
 	existingPrompt:Destroy()
 end
+local existingFail = playerGui:FindFirstChild("RhythmFailGui")
+if existingFail then
+	existingFail:Destroy()
+end
+local existingClear = playerGui:FindFirstChild("RhythmClearGui")
+if existingClear then
+	existingClear:Destroy()
+end
 
 -- 플레이필드 GUI 경로 및 동적 레퍼런스 (곡 시작 시 재생성됨)
 local rhythmGui = playerGui:WaitForChild("RhythmGui", 10)
@@ -176,6 +187,26 @@ local lanes = {}
 
 local camera = workspace.CurrentCamera
 
+local function setJumpButtonVisible(visible)
+	local char = player.Character
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, visible)
+		if not visible then
+			humanoid.JumpPower = 0
+		else
+			humanoid.JumpPower = 50
+		end
+	end
+	
+	local touchGui = playerGui:FindFirstChild("TouchGui")
+	local controlFrame = touchGui and touchGui:FindFirstChild("TouchControlFrame")
+	local jumpBtn = controlFrame and controlFrame:FindFirstChild("JumpButton")
+	if jumpBtn then
+		jumpBtn.Visible = visible
+	end
+end
+
 local function UpdateResponsiveLayout()
 	if not camera then return end
 	local size = camera.ViewportSize
@@ -192,12 +223,22 @@ local function UpdateResponsiveLayout()
 			if isPortrait then
 				card.Size = UDim2.new(0.94, 0, 0.94, 0)
 				if leftPanel then
-					leftPanel.Size = UDim2.new(1, -20, 0.56, 0)
+					leftPanel.Size = UDim2.new(1, -20, 0.58, 0)
 					leftPanel.Position = UDim2.new(0, 10, 0, 5)
 				end
 				if rightPanel then
 					rightPanel.Size = UDim2.new(1, -20, 0.38, 0)
 					rightPanel.Position = UDim2.new(0, 10, 0.58, 0)
+					
+					-- Reduce copyright notice height by half and text size
+					local copyBox = rightPanel:FindFirstChild("CopyrightBox")
+					if copyBox then
+						copyBox.Size = UDim2.new(0.9, 0, 0, 30)
+						local noticeLbl = copyBox:FindFirstChild("NoticeText")
+						if noticeLbl then
+							noticeLbl.TextSize = 8
+						end
+					end
 				end
 			else
 				card.Size = UDim2.new(0.78, 0, 0.8, 0)
@@ -208,6 +249,16 @@ local function UpdateResponsiveLayout()
 				if rightPanel then
 					rightPanel.Size = UDim2.new(0.5, -30, 0.9, 0)
 					rightPanel.Position = UDim2.new(0.5, 10, 0.05, 0)
+					
+					-- Restore copyright notice height and text size
+					local copyBox = rightPanel:FindFirstChild("CopyrightBox")
+					if copyBox then
+						copyBox.Size = UDim2.new(0.9, 0, 0, 60)
+						local noticeLbl = copyBox:FindFirstChild("NoticeText")
+						if noticeLbl then
+							noticeLbl.TextSize = 9
+						end
+					end
 				end
 			end
 		end
@@ -216,9 +267,11 @@ local function UpdateResponsiveLayout()
 	-- 2. Gameplay PlayField 조정
 	if playField and playField.Parent then
 		if isPortrait then
-			playField.Size = UDim2.new(0.88, 0, 0.70, 0)
-			playField.Position = UDim2.new(0.5, 0, 0.38, 0)
+			playField.AnchorPoint = Vector2.new(0.5, 1)
+			playField.Size = UDim2.new(0.92, 0, 0.72, 0)
+			playField.Position = UDim2.new(0.5, 0, 1, 0)
 		else
+			playField.AnchorPoint = Vector2.new(0.5, 0.5)
 			playField.Size = UDim2.new(0.36, 0, 0.85, 0)
 			playField.Position = UDim2.new(0.5, 0, 0.45, 0)
 		end
@@ -227,19 +280,228 @@ local function UpdateResponsiveLayout()
 	-- 3. HUD 및 Monitor Frame 조정
 	if teamStatsGui and teamStatsGui.Parent then
 		local hudCard = teamStatsGui:FindFirstChild("RhythmHudCard", true)
-		if hudCard then
-			if isPortrait then
-				hudCard.Position = UDim2.new(0.5, 0, 0.98, 0)
-				hudCard.AnchorPoint = Vector2.new(0.5, 1)
-			else
-				hudCard.Position = UDim2.new(0.98, 0, 0.96, 0)
-				hudCard.AnchorPoint = Vector2.new(1, 1)
-			end
-		end
-		
 		local monitor = teamStatsGui:FindFirstChild("BandMonitorFrame", true)
-		if monitor then
-			monitor.Visible = not isPortrait
+		local listLayout = monitor and monitor:FindFirstChildOfClass("UIListLayout")
+		
+		if isPortrait then
+			if hudCard then
+				hudCard.AnchorPoint = Vector2.new(0.5, 0)
+				hudCard.Position = UDim2.new(0.5, 0, 0.01, 0)
+				hudCard.Size = UDim2.new(0.92, 0, 0, 42)
+				
+				-- Adjust interior elements of HUD Card to fit compact horizontal layout
+				local roleHeader = hudCard:FindFirstChild("RoleHeader")
+				if roleHeader then roleHeader.Visible = false end
+				
+				local scoreTitle = hudCard:FindFirstChild("ScoreTitle")
+				if scoreTitle then scoreTitle.Visible = false end
+				
+				local scoreLabel = hudCard:FindFirstChild("ScoreLabel")
+				if scoreLabel then
+					scoreLabel.Position = UDim2.new(0.03, 0, 0, 0)
+					scoreLabel.Size = UDim2.new(0.45, 0, 1, 0)
+					scoreLabel.TextSize = 14
+					scoreLabel.TextXAlignment = Enum.TextXAlignment.Left
+					scoreLabel.TextYAlignment = Enum.TextYAlignment.Center
+				end
+				
+				local myScoreLabel = hudCard:FindFirstChild("MyScoreLabel")
+				if myScoreLabel then
+					myScoreLabel.Visible = true
+					myScoreLabel.Position = UDim2.new(0.5, 0, 0, 0)
+					myScoreLabel.Size = UDim2.new(0.47, 0, 1, 0)
+					myScoreLabel.TextSize = 14
+					myScoreLabel.TextXAlignment = Enum.TextXAlignment.Right
+					myScoreLabel.TextYAlignment = Enum.TextYAlignment.Center
+				end
+				
+				local feverFrame = hudCard:FindFirstChild("FeverFrame")
+				if feverFrame then
+					feverFrame.Position = UDim2.new(0, 0, 1, -4)
+					feverFrame.Size = UDim2.new(1, 0, 0, 4)
+					local feverLbl = feverFrame:FindFirstChild("FeverLabel")
+					if feverLbl then feverLbl.Visible = false end
+				end
+			end
+			
+			if monitor then
+				monitor.Visible = true
+				monitor.AnchorPoint = Vector2.new(0.5, 0)
+				monitor.Size = UDim2.new(0.92, 0, 0, 100)
+				monitor.Position = UDim2.new(0.5, 0, 0, 48)
+				
+				if listLayout then
+					listLayout.FillDirection = Enum.FillDirection.Horizontal
+					listLayout.Padding = UDim.new(0, 8)
+				end
+				
+				-- Adjust mini cards inside BandMonitorFrame to show mini playfield next to info
+				for r, cardData in pairs(miniCards) do
+					local card = cardData.card
+					if card then
+						card.Size = UDim2.new(0.31, 0, 1, 0)
+						
+						local info = cardData.infoFrame
+						if info then
+							info.Size = UDim2.new(0.6, 0, 1, 0)
+							
+							-- Hide icon in portrait
+							local icon = info:FindFirstChildOfClass("TextLabel")
+							if icon then icon.Visible = false end
+							
+							if cardData.comboLbl then cardData.comboLbl.Visible = true end
+							if cardData.judgeLbl then cardData.judgeLbl.Visible = true end
+							
+							-- Fit all labels side-by-side or stacked in portrait card
+							if cardData.nameLbl then
+								cardData.nameLbl.Size = UDim2.new(1, 0, 0.25, 0)
+								cardData.nameLbl.Position = UDim2.new(0, 4, 0, 2)
+								cardData.nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+								cardData.nameLbl.TextSize = 8
+							end
+							if cardData.scoreLbl then
+								cardData.scoreLbl.Size = UDim2.new(1, 0, 0.25, 0)
+								cardData.scoreLbl.Position = UDim2.new(0, 4, 0.25, 2)
+								cardData.scoreLbl.TextXAlignment = Enum.TextXAlignment.Left
+								cardData.scoreLbl.TextSize = 8
+							end
+							if cardData.comboLbl then
+								cardData.comboLbl.Size = UDim2.new(1, 0, 0.25, 0)
+								cardData.comboLbl.Position = UDim2.new(0, 4, 0.5, 2)
+								cardData.comboLbl.TextXAlignment = Enum.TextXAlignment.Left
+								cardData.comboLbl.TextSize = 8
+							end
+							if cardData.judgeLbl then
+								cardData.judgeLbl.Size = UDim2.new(1, 0, 0.25, 0)
+								cardData.judgeLbl.Position = UDim2.new(0, 4, 0.75, 2)
+								cardData.judgeLbl.TextXAlignment = Enum.TextXAlignment.Left
+								cardData.judgeLbl.TextSize = 8
+							end
+						end
+						
+						local mp = cardData.miniPlayField
+						if mp then
+							mp.Visible = true
+							mp.Size = UDim2.new(0.38, 0, 0.9, 0)
+							mp.Position = UDim2.new(0.6, 0, 0.05, 0)
+						end
+					end
+				end
+			end
+		else
+			-- Restore Landscape Layout
+			if hudCard then
+				hudCard.AnchorPoint = Vector2.new(1, 1)
+				hudCard.Position = UDim2.new(0.98, 0, 0.96, 0)
+				hudCard.Size = UDim2.new(0, 240, 0, 130)
+				
+				local roleHeader = hudCard:FindFirstChild("RoleHeader")
+				if roleHeader then
+					roleHeader.Visible = true
+					roleHeader.Position = UDim2.new(0.05, 0, 0, 12)
+					roleHeader.Size = UDim2.new(0.9, 0, 0, 20)
+					roleHeader.TextSize = 11
+				end
+				local scoreTitle = hudCard:FindFirstChild("ScoreTitle")
+				if scoreTitle then
+					scoreTitle.Visible = true
+					scoreTitle.Position = UDim2.new(0.05, 0, 0, 32)
+					scoreTitle.Size = UDim2.new(0.9, 0, 0, 14)
+					scoreTitle.TextSize = 9
+				end
+				local scoreLabel = hudCard:FindFirstChild("ScoreLabel")
+				if scoreLabel then
+					scoreLabel.Position = UDim2.new(0.05, 0, 0, 46)
+					scoreLabel.Size = UDim2.new(0.9, 0, 0, 32)
+					scoreLabel.TextSize = 28
+					scoreLabel.TextXAlignment = Enum.TextXAlignment.Left
+					scoreLabel.TextYAlignment = Enum.TextYAlignment.Top
+				end
+				local myScoreLabel = hudCard:FindFirstChild("MyScoreLabel")
+				if myScoreLabel then
+					myScoreLabel.Visible = true
+					myScoreLabel.Position = UDim2.new(0.05, 0, 0, 74)
+					myScoreLabel.Size = UDim2.new(0.9, 0, 0, 14)
+					myScoreLabel.TextSize = 10
+					myScoreLabel.TextXAlignment = Enum.TextXAlignment.Left
+					myScoreLabel.TextYAlignment = Enum.TextYAlignment.Top
+				end
+				local feverFrame = hudCard:FindFirstChild("FeverFrame")
+				if feverFrame then
+					feverFrame.Position = UDim2.new(0.05, 0, 0, 96)
+					feverFrame.Size = UDim2.new(0.9, 0, 0, 26)
+					local feverLbl = feverFrame:FindFirstChild("FeverLabel")
+					if feverLbl then
+						feverLbl.Visible = true
+						feverLbl.Position = UDim2.new(0, 0, 0, 10)
+						feverLbl.TextSize = 8
+					end
+				end
+			end
+			
+			if monitor then
+				monitor.Visible = true
+				monitor.AnchorPoint = Vector2.new(0, 0)
+				monitor.Size = UDim2.new(0.24, 0, 0.65, 0)
+				monitor.Position = UDim2.new(0.02, 0, 0.22, 0)
+				
+				if listLayout then
+					listLayout.FillDirection = Enum.FillDirection.Vertical
+					listLayout.Padding = UDim.new(0, 12)
+				end
+				
+				for r, cardData in pairs(miniCards) do
+					local card = cardData.card
+					if card then
+						card.Size = UDim2.new(1, 0, 0.28, 0)
+						
+						local info = cardData.infoFrame
+						if info then
+							local showNotes = (camera.ViewportSize.X >= 800)
+							info.Size = showNotes and UDim2.new(0.65, 0, 1, 0) or UDim2.new(1, 0, 1, 0)
+							
+							local icon = info:FindFirstChildOfClass("TextLabel")
+							if icon then icon.Visible = true end
+							
+							if cardData.comboLbl then cardData.comboLbl.Visible = true end
+							if cardData.judgeLbl then cardData.judgeLbl.Visible = true end
+							
+							if cardData.nameLbl then
+								cardData.nameLbl.Size = UDim2.new(0.6, 0, 0.2, 0)
+								cardData.nameLbl.Position = UDim2.new(0.35, 0, 0.20, 0)
+								cardData.nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+								cardData.nameLbl.TextSize = 11
+							end
+							if cardData.scoreLbl then
+								cardData.scoreLbl.Size = UDim2.new(0.6, 0, 0.18, 0)
+								cardData.scoreLbl.Position = UDim2.new(0.35, 0, 0.41, 0)
+								cardData.scoreLbl.TextXAlignment = Enum.TextXAlignment.Left
+								cardData.scoreLbl.TextSize = 10
+							end
+							if cardData.comboLbl then
+								cardData.comboLbl.Size = UDim2.new(0.6, 0, 0.18, 0)
+								cardData.comboLbl.Position = UDim2.new(0.35, 0, 0.61, 0)
+								cardData.comboLbl.TextXAlignment = Enum.TextXAlignment.Left
+								cardData.comboLbl.TextSize = 10
+							end
+							if cardData.judgeLbl then
+								cardData.judgeLbl.Size = UDim2.new(0.6, 0, 0.18, 0)
+								cardData.judgeLbl.Position = UDim2.new(0.35, 0, 0.81, 0)
+								cardData.judgeLbl.TextXAlignment = Enum.TextXAlignment.Left
+								cardData.judgeLbl.TextSize = 10
+							end
+						end
+						
+						local mp = cardData.miniPlayField
+						if mp then
+							local showNotes = (camera.ViewportSize.X >= 800)
+							mp.Visible = showNotes
+							mp.Size = UDim2.new(0.3, 0, 0.85, 0)
+							mp.Position = UDim2.new(0.65, 0, 0.075, 0)
+						end
+					end
+				end
+			end
 		end
 	end
 
@@ -780,6 +1042,75 @@ local function ShowVisualCountdown(number)
 		end)
 		fadeTween:Play()
 	end)
+end
+
+local function playSongPreview(songId)
+	if previewSound then
+		previewSound:Stop()
+		previewSound:Destroy()
+		previewSound = nil
+	end
+	
+	if not songId or songId == "Random" then return end
+	if previewMuted then return end
+	
+	local songData = SongData.Songs[songId]
+	if not songData or not songData.SoundId or songData.SoundId == "" then return end
+	
+	previewSound = Instance.new("Sound")
+	previewSound.Name = "SongPreviewSound"
+	previewSound.SoundId = songData.SoundId
+	previewSound.Volume = 0
+	previewSound.TimePosition = songData.PreviewStart or 30
+	previewSound.Parent = workspace.CurrentCamera or workspace
+	
+	previewSound:Play()
+	
+	local duration = songData.PreviewDuration or 8
+	local tweenIn = TweenService:Create(previewSound, TweenInfo.new(0.5), {Volume = 0.5})
+	tweenIn:Play()
+	
+	task.spawn(function()
+		local mySound = previewSound
+		while previewSound == mySound and previewSound.Playing do
+			task.wait(duration - 0.5)
+			if previewSound ~= mySound or not previewSound.Playing then break end
+			
+			local tweenOut = TweenService:Create(previewSound, TweenInfo.new(0.5), {Volume = 0})
+			tweenOut:Play()
+			task.wait(0.5)
+			
+			if previewSound ~= mySound or not previewSound.Playing then break end
+			
+			previewSound.TimePosition = songData.PreviewStart or 30
+			local tweenInRepeat = TweenService:Create(previewSound, TweenInfo.new(0.5), {Volume = 0.5})
+			tweenInRepeat:Play()
+		end
+	end)
+end
+
+local function togglePreviewMute(muteBtn)
+	previewMuted = not previewMuted
+	if previewMuted then
+		muteBtn.Text = "🔇 미리듣기 켜기"
+		muteBtn.TextColor3 = Color3.fromRGB(180, 170, 195)
+		muteBtn.BackgroundColor3 = Color3.fromRGB(60, 50, 80)
+		if previewSound then
+			previewSound:Stop()
+			previewSound:Destroy()
+			previewSound = nil
+		end
+	else
+		muteBtn.Text = "🔊 미리듣기 끄기"
+		muteBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		muteBtn.BackgroundColor3 = Color3.fromRGB(110, 30, 180)
+		
+		local currentSong = "DontCry"
+		if lastLobbyData and lastLobbyData.UserSongs then
+			currentSong = lastLobbyData.UserSongs[player.Name] or "DontCry"
+		end
+		playSongPreview(currentSong)
+	end
 end
 
 local function CreateLobbyUI(venueName)
@@ -1407,6 +1738,56 @@ local function CreateLobbyUI(venueName)
 	copyLbl.TextYAlignment = Enum.TextYAlignment.Top
 	copyLbl.Parent = copyrightBox
 
+	-- 4. 미리듣기 음소거 버튼 (LayoutOrder = 4)
+	local muteBtn = Instance.new("TextButton")
+	muteBtn.Name = "MuteBtn"
+	muteBtn.Size = UDim2.new(0.7, 0, 0, 32)
+	muteBtn.LayoutOrder = 4
+	
+	if previewMuted then
+		muteBtn.Text = "🔇 미리듣기 켜기"
+		muteBtn.TextColor3 = Color3.fromRGB(180, 170, 195)
+		muteBtn.BackgroundColor3 = Color3.fromRGB(60, 50, 80)
+	else
+		muteBtn.Text = "🔊 미리듣기 끄기"
+		muteBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		muteBtn.BackgroundColor3 = Color3.fromRGB(110, 30, 180)
+	end
+	
+	muteBtn.Font = Enum.Font.GothamBold
+	muteBtn.TextSize = 12
+	muteBtn.Modal = true
+	muteBtn.Parent = rightPanel
+	
+	local muteCorner = Instance.new("UICorner")
+	muteCorner.CornerRadius = UDim.new(0, 8)
+	muteCorner.Parent = muteBtn
+	
+	local muteStroke = Instance.new("UIStroke")
+	muteStroke.Color = Color3.fromRGB(130, 90, 230)
+	muteStroke.Thickness = 1
+	muteStroke.Transparency = 0.6
+	muteStroke.Parent = muteBtn
+	
+	muteBtn.MouseButton1Click:Connect(function()
+		togglePreviewMute(muteBtn)
+	end)
+	
+	muteBtn.MouseEnter:Connect(function()
+		if previewMuted then
+			TweenService:Create(muteBtn, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(80, 70, 100)}):Play()
+		else
+			TweenService:Create(muteBtn, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(130, 50, 200)}):Play()
+		end
+	end)
+	muteBtn.MouseLeave:Connect(function()
+		if previewMuted then
+			TweenService:Create(muteBtn, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(60, 50, 80)}):Play()
+		else
+			TweenService:Create(muteBtn, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(110, 30, 180)}):Play()
+		end
+	end)
+
 	-- (난이도 선택창은 좌측 패널의 기존 SongBtn 위치로 이동됨)
 	
 	-- 로비 진행도 UI 실시간 갱신 함수 (멤버 트레이닝 패널 삭제로 비워둠)
@@ -1500,6 +1881,19 @@ local function CreateTeamStatsUI()
 	scoreLbl.TextXAlignment = Enum.TextXAlignment.Left
 	scoreLbl.Parent = hudCard
 	
+	-- 3.5 내 개인 점수 및 콤보 레이블 추가
+	local myScoreLbl = Instance.new("TextLabel")
+	myScoreLbl.Name = "MyScoreLabel"
+	myScoreLbl.Size = UDim2.new(0.9, 0, 0, 14)
+	myScoreLbl.Position = UDim2.new(0.05, 0, 0, 74)
+	myScoreLbl.BackgroundTransparency = 1
+	myScoreLbl.Text = "MY SCORE: 0 (0)"
+	myScoreLbl.TextColor3 = Color3.fromRGB(200, 200, 255)
+	myScoreLbl.Font = Enum.Font.GothamMedium
+	myScoreLbl.TextSize = 10
+	myScoreLbl.TextXAlignment = Enum.TextXAlignment.Left
+	myScoreLbl.Parent = hudCard
+	
 	-- 4. 피버 게이지 컨테이너 (하단 배치)
 	local feverFrame = Instance.new("Frame")
 	feverFrame.Name = "FeverFrame"
@@ -1563,6 +1957,11 @@ UpdateLobbyStatus.OnClientEvent:Connect(function(lobbyData)
 	local myChosenSong = "DontCry"
 	if lobbyData.UserSongs then
 		myChosenSong = lobbyData.UserSongs[player.Name] or "DontCry"
+	end
+	
+	if myChosenSong ~= lastPreviewedSong then
+		lastPreviewedSong = myChosenSong
+		playSongPreview(myChosenSong)
 	end
 	
 	if songBtn then
@@ -1763,7 +2162,24 @@ SyncGameStatus.OnClientEvent:Connect(function(score, combo, fever, feverActive, 
 	local comboLbl = (playField and playField:FindFirstChild("ComboLabel")) or (teamStatsGui:FindFirstChild("ComboLabel", true))
 	
 	if scoreLbl then
-		scoreLbl.Text = formatScore(score)
+		local isPortrait = (camera.ViewportSize.X < camera.ViewportSize.Y)
+		if isPortrait then
+			scoreLbl.Text = "TEAM: " .. formatScore(score)
+		else
+			scoreLbl.Text = formatScore(score)
+		end
+	end
+	
+	local myScoreLbl = teamStatsGui:FindFirstChild("MyScoreLabel", true)
+	if myScoreLbl then
+		local myScore = (individualScores and individualScores[player.Name]) or 0
+		local myCombo = (individualCombos and individualCombos[player.Name]) or 0
+		local isPortrait = (camera.ViewportSize.X < camera.ViewportSize.Y)
+		if isPortrait then
+			myScoreLbl.Text = "MY: " .. formatScore(myScore) .. " (" .. tostring(myCombo) .. ")"
+		else
+			myScoreLbl.Text = "MY SCORE: " .. formatScore(myScore) .. " (" .. tostring(myCombo) .. " Combo)"
+		end
 	end
 	
 	-- 개별 밴드 멤버 실시간 점수 및 콤보 업데이트
@@ -2391,6 +2807,7 @@ local function CreateBandMonitor(activeRoles, activeVenue)
 			miniCards[role] = {
 				card = card,
 				infoFrame = infoFrame,
+				nameLbl = nameLbl,
 				comboLbl = comboLbl,
 				scoreLbl = scoreLbl,
 				judgeLbl = judgeLbl,
@@ -2445,28 +2862,7 @@ local function CreateBandMonitor(activeRoles, activeVenue)
 		end
 	end
 	
-	-- 해상도 변경 감지 바인딩 (실시간 반응형 레이아웃 대응)
-	local resizeConn
-	if camera then
-		resizeConn = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-			if not gameActive or not monitorFrame or not monitorFrame.Parent then
-				if resizeConn then resizeConn:Disconnect() end
-				return
-			end
-			
-			local width = camera.ViewportSize.X
-			local visible = (width >= 800)
-			
-			for _, cardData in pairs(miniCards) do
-				if cardData.miniPlayField then
-					cardData.miniPlayField.Visible = visible
-				end
-				if cardData.infoFrame then
-					cardData.infoFrame.Size = visible and UDim2.new(0.65, 0, 1, 0) or UDim2.new(1, 0, 1, 0)
-				end
-			end
-		end)
-	end
+	UpdateResponsiveLayout()
 end
 
 local function CleanUpGameplay()
@@ -2505,10 +2901,19 @@ local function CleanUpGameplay()
 		sound:Stop()
 	end
 	
+	setJumpButtonVisible(true)
+	
 	print("[RhythmClient] Performance cleaned up successfully.")
 end
 
 StartSong.OnClientEvent:Connect(function(songStartTime, activeRoles, activeVenue, selectedSongId, choices)
+	if previewSound then
+		previewSound:Stop()
+		previewSound:Destroy()
+		previewSound = nil
+	end
+	lastPreviewedSong = nil
+
 	local HttpService = game:GetService("HttpService")
 	print(string.format("[RhythmClient] StartSong received! activeRoles: %s, venue: %s, songId: %s", HttpService:JSONEncode(activeRoles), tostring(activeVenue), tostring(selectedSongId)))
 	
@@ -2557,6 +2962,8 @@ StartSong.OnClientEvent:Connect(function(songStartTime, activeRoles, activeVenue
 		CreateDynamicPlayField(myAssignedRole)
 		rhythmGui.Enabled = true
 		gameActive = true
+		
+		setJumpButtonVisible(false)
 		
 		-- 팀원 실시간 모니터 HUD 생성
 		CreateBandMonitor(activeRoles, activeVenue)
@@ -2912,6 +3319,13 @@ end)
 ShowRoleSelection.OnClientEvent:Connect(function(show, failed)
 	print("[RhythmClient] ShowRoleSelection.OnClientEvent received with show =", tostring(show), "failed =", tostring(failed))
 	if show == false then
+		if previewSound then
+			previewSound:Stop()
+			previewSound:Destroy()
+			previewSound = nil
+		end
+		lastPreviewedSong = nil
+
 		-- 연주 중이었다면 무대 3D 카메라 및 스킨 정리
 		local wasActive = gameActive
 		if gameActive then

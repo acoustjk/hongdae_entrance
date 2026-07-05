@@ -13,6 +13,9 @@ SongData.Artist = "Pipe Choir"
 SongData.License = "CC BY"
 SongData.Source = "Free Music Archive"
 SongData.Copyright = "Don't Cry by Pipe Choir is licensed under a Creative Commons Attribution License (CC BY). Source: Free Music Archive."
+SongData.PreviewStart = 30
+SongData.PreviewDuration = 8
+
 
 -----------------------------------
 -- 악기별 난이도 등급 (1 ~ 5)

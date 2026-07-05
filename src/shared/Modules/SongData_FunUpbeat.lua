@@ -12,6 +12,9 @@ SongData.Artist = "Unknown"
 SongData.License = "Royalty Free"
 SongData.Source = "Roblox Rhythm"
 SongData.Copyright = "Fun Upbeat Energetic Pop Rock is licensed under Public Domain / Royalty Free."
+SongData.PreviewStart = 20
+SongData.PreviewDuration = 8
+
 
 -----------------------------------
 -- 악기별 난이도 등급 (1 ~ 5)

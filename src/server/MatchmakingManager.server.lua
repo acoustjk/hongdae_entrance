@@ -162,6 +162,21 @@ task.spawn(function()
 					
 					-- 악기 선택창 활성화 원격 전송
 					ShowRoleSelection:FireClient(p, venueName)
+					
+					-- 초기 로비 상태 정보 전송
+					if _G.lobbyStatuses and _G.lobbyStatuses[venueName] then
+						local ls = _G.lobbyStatuses[venueName]
+						UpdateLobbyStatus:FireClient(p, {
+							Drum = ls.Drum,
+							Guitar = ls.Guitar,
+							Bass = ls.Bass,
+							Keyboard = ls.Keyboard,
+							Ready = ls.Ready,
+							UserSongs = ls.UserSongs,
+							SelectedSong = "DontCry",
+							SelectedDifficulty = ls.SelectedDifficulty
+						})
+					end
 				end
 				
 				-- 해당 공연장 모든 발판의 빌보드를 연주 상태로 변경
@@ -257,6 +272,21 @@ PromptHireNPC.OnServerEvent:Connect(function(player, venueName, accept)
 				
 				-- 악기 선택창 활성화 원격 전송
 				ShowRoleSelection:FireClient(p, venueName)
+				
+				-- 초기 로비 상태 정보 전송
+				if _G.lobbyStatuses and _G.lobbyStatuses[venueName] then
+					local ls = _G.lobbyStatuses[venueName]
+					UpdateLobbyStatus:FireClient(p, {
+						Drum = ls.Drum,
+						Guitar = ls.Guitar,
+						Bass = ls.Bass,
+						Keyboard = ls.Keyboard,
+						Ready = ls.Ready,
+						UserSongs = ls.UserSongs,
+						SelectedSong = "DontCry",
+						SelectedDifficulty = ls.SelectedDifficulty
+					})
+				end
 			end
 			
 			-- 해당 공연장 모든 발판의 빌보드를 연주 상태로 변경

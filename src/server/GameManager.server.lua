@@ -84,34 +84,68 @@ local XP_CONFIG = {
 	}
 }
 
--- 로비 상태 관리
-local lobbyStatus = {
-	Drum = "",
-	Guitar = "",
-	Bass = "",
-	Keyboard = "",
-	Ready = {}, -- Name -> boolean
-	UserSongs = {}, -- PlayerName -> SongName (e.g. "PusanDR", "DontCry", "Random")
-	SelectedDifficulty = "Difficulty5" -- 공통 난이도 (Difficulty5/4/3)
-}
+-- 로비 및 게임 상태를 공연장(venue)별로 개별 관리
+local venues = {"1PLAYER", "2PLAYER", "3PLAYER", "4PLAYER"}
+local lobbyStatuses = {}
+local gameStatuses = {}
+local countdownActives = {}
+local countdownThreads = {}
 
--- 게임 실시간 상태
-local gameStatus = {
-	Running = false,
-	StartTime = 0,
-	Score = 0,
-	Combo = 0,
-	Fever = 0, -- 0 to 100
-	FeverActive = false,
-	IndividualScores = {}, -- 플레이어별/봇별 누적 개인 점수
-	IndividualMisses = {}, -- 플레이어별 누적 미스 개수
-	IndividualTotalNotes = {}, -- 플레이어별 해당 파트의 총 노트 개수
-	IndividualCombos = {}, -- 플레이어별 현재 콤보
-	IndividualMaxCombos = {} -- 플레이어별 맥스 콤보
-}
+for _, venue in ipairs(venues) do
+	lobbyStatuses[venue] = {
+		Drum = "",
+		Guitar = "",
+		Bass = "",
+		Keyboard = "",
+		Ready = {}, -- Name -> boolean
+		UserSongs = {}, -- PlayerName -> SongName (e.g. "PusanDR", "DontCry", "Random")
+		SelectedDifficulty = "Difficulty5" -- 공통 난이도 (Difficulty5/4/3)
+	}
+	
+	gameStatuses[venue] = {
+		Running = false,
+		StartTime = 0,
+		Score = 0,
+		Combo = 0,
+		Fever = 0, -- 0 to 100
+		FeverActive = false,
+		IndividualScores = {}, -- 플레이어별/봇별 누적 개인 점수
+		IndividualMisses = {}, -- 플레이어별 누적 미스 개수
+		IndividualTotalNotes = {}, -- 플레이어별 해당 파트의 총 노트 개수
+		IndividualCombos = {}, -- 플레이어별 현재 콤보
+		IndividualMaxCombos = {} -- 플레이어별 맥스 콤보
+	}
+	
+	countdownActives[venue] = false
+	countdownThreads[venue] = nil
+end
 
-local countdownActive = false
-local countdownThread = nil
+_G.lobbyStatuses = lobbyStatuses
+_G.gameStatuses = gameStatuses
+_G.matchedPlayers = _G.matchedPlayers or {}
+
+-- 플레이어가 속해 있는 공연장 이름 조회
+local function getPlayerVenue(playerName)
+	if _G.matchedPlayers and _G.matchedPlayers[playerName] then
+		return _G.matchedPlayers[playerName]
+	end
+	for venueName, lobbyStatus in pairs(lobbyStatuses) do
+		if lobbyStatus.Drum == playerName or lobbyStatus.Guitar == playerName or lobbyStatus.Bass == playerName or lobbyStatus.Keyboard == playerName then
+			return venueName
+		end
+	end
+	return nil
+end
+
+-- 특정 공연장에 매칭된 인간 플레이어 전원에게 원격 이벤트 전송
+local function broadcastToVenue(venueName, remoteEvent, ...)
+	if not _G.matchedPlayers then return end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if _G.matchedPlayers[p.Name] == venueName then
+			remoteEvent:FireClient(p, ...)
+		end
+	end
+end
 
 print("[RhythmServer] GameManager initialized.")
 
@@ -346,7 +380,8 @@ local function spawnCheeringAudience(venueName, venuePos, themeColor)
 end
 
 -- 로비 데이터 직렬화 함수
-local function getLobbyData()
+local function getLobbyData(venueName)
+	local lobbyStatus = lobbyStatuses[venueName]
 	return {
 		Drum = lobbyStatus.Drum,
 		Guitar = lobbyStatus.Guitar,
@@ -360,26 +395,28 @@ local function getLobbyData()
 end
 
 -- 로비 상태 브로드캐스트
-local function broadcastLobbyStatus()
-	UpdateLobbyStatus:FireAllClients(getLobbyData())
+local function broadcastLobbyStatus(venueName)
+	broadcastToVenue(venueName, UpdateLobbyStatus, getLobbyData(venueName))
 end
 
 
 -- 게임 종료 처리 및 청소
-local function EndPerformance(failed)
+local function EndPerformance(venueName, failed)
+	local lobbyStatus = lobbyStatuses[venueName]
+	local gameStatus = gameStatuses[venueName]
 	if not gameStatus.Running then return end
 	gameStatus.Running = false
 	
 	-- 완곡 경험치(XP) 정산 및 저장 (개인/협동 합산 정밀 정산 공식 적용)
 	local capacity = 0
-	local allowedRoles = VenueAllowedRoles[activeVenueName] or VenueAllowedRoles["4PLAYER"]
+	local allowedRoles = VenueAllowedRoles[venueName] or VenueAllowedRoles["4PLAYER"]
 	for _ in pairs(allowedRoles) do
 		capacity = capacity + 1
 	end
 	if capacity == 0 then capacity = 1 end
 	
 	local teamAverageScore = gameStatus.Score / capacity
-	local venueMult = XP_CONFIG.VenueMultipliers[activeVenueName] or 1.0
+	local venueMult = XP_CONFIG.VenueMultipliers[venueName] or 1.0
 	
 	-- 실제 참가한 유저 수 계산 (협동 보너스 배율용)
 	local humanCount = 0
@@ -391,7 +428,7 @@ local function EndPerformance(failed)
 	end
 	if humanCount == 0 then humanCount = 1 end
 	
-	print(string.format("[RhythmServer] Performance Completed. Failed: %s, Venue: %s, Total Score: %d, Capacity: %d, Team Avg: %.1f, Human Players: %d", tostring(failed), tostring(activeVenueName), gameStatus.Score, capacity, teamAverageScore, humanCount))
+	print(string.format("[RhythmServer] Performance Completed. Failed: %s, Venue: %s, Total Score: %d, Capacity: %d, Team Avg: %.1f, Human Players: %d", tostring(failed), tostring(venueName), gameStatus.Score, capacity, teamAverageScore, humanCount))
 	
 	-- 연주 그룹 유저들 원위치 복귀 및 해제
 	for _, role in ipairs(possibleRoles) do
@@ -476,32 +513,27 @@ local function EndPerformance(failed)
 	end
 	
 	-- 공연장 내의 정적 악기 가시성 원복
-	if activeVenueName then
-		local lobbyWorld = workspace:FindFirstChild("LobbyWorld")
-		local vModel = lobbyWorld and lobbyWorld:FindFirstChild(activeVenueName .. "Building")
-		if vModel then
-			local instruments = {
-				"_GuitarBody", "_GuitarNeck",
-				"_BassBody", "_BassNeck"
-			}
-			for _, suffix in ipairs(instruments) do
-				local part = vModel:FindFirstChild(activeVenueName .. suffix)
-				if part then
-					part.Transparency = 0
-				end
+	local lobbyWorld = workspace:FindFirstChild("LobbyWorld")
+	local vModel = lobbyWorld and lobbyWorld:FindFirstChild(venueName .. "Building")
+	if vModel then
+		local instruments = {
+			"_GuitarBody", "_GuitarNeck",
+			"_BassBody", "_BassNeck"
+		}
+		for _, suffix in ipairs(instruments) do
+			local part = vModel:FindFirstChild(venueName .. suffix)
+			if part then
+				part.Transparency = 0
 			end
 		end
 	end
 	
 	-- 공연 그룹 소멸 (관객, 봇, 드럼 의자 등 청소)
-	if activeVenueName then
-		local lobbyWorld = workspace:FindFirstChild("LobbyWorld")
-		local vModel = lobbyWorld and lobbyWorld:FindFirstChild(activeVenueName .. "Building")
-		local pg = vModel and vModel:FindFirstChild("PerformanceGroup")
+	if vModel then
+		local pg = vModel:FindFirstChild("PerformanceGroup")
 		if pg then
 			pg:Destroy()
 		end
-		activeVenueName = nil
 	end
 	
 	-- 로비 상태 리셋
@@ -513,12 +545,13 @@ local function EndPerformance(failed)
 	lobbyStatus.UserSongs = {}
 	
 	_G.LastServerError = nil -- 에러 메세지 캐시 비우기
-	broadcastLobbyStatus()
-	print("[RhythmServer] Performance finished. Cleaned up and players returned to lobby.")
+	broadcastLobbyStatus(venueName)
+	print("[RhythmServer] Performance finished. Cleaned up and players returned to lobby for venue:", venueName)
 end
 
 -- 방장(호스트) 플레이어의 특정 악기 NPC 레벨 조회
-local function getHostNPCLevel(role)
+local function getHostNPCLevel(venueName, role)
+	local lobbyStatus = lobbyStatuses[venueName]
 	for _, r in ipairs({"Guitar", "Drum", "Bass", "Keyboard"}) do
 		local pName = lobbyStatus[r]
 		if pName ~= "" and _G.matchedPlayers and _G.matchedPlayers[pName] then
@@ -531,7 +564,8 @@ local function getHostNPCLevel(role)
 end
 
 -- 방장(호스트) 플레이어의 특정 악기 NPC 커스텀 이름 조회
-local function getHostNPCName(role)
+local function getHostNPCName(venueName, role)
+	local lobbyStatus = lobbyStatuses[venueName]
 	for _, r in ipairs({"Guitar", "Drum", "Bass", "Keyboard"}) do
 		local pName = lobbyStatus[r]
 		if pName ~= "" and _G.matchedPlayers and _G.matchedPlayers[pName] then
@@ -590,7 +624,9 @@ local function getNPCBotProfile(npcLevel)
 end
 
 -- 게임 시작 프로세스
-local function StartGame()
+local function StartGame(venueName)
+	local lobbyStatus = lobbyStatuses[venueName]
+	local gameStatus = gameStatuses[venueName]
 	if gameStatus.Running then return end
 	
 	local success, err = xpcall(function()
@@ -610,18 +646,7 @@ local function StartGame()
 		gameStatus.StartTime = gameStartTime
 		
 		-- 어떤 공연장(venue)에서 게임이 시작되는지 감지
-		local activeVenue = nil
-		for _, role in ipairs(possibleRoles) do
-			local pName = lobbyStatus[role]
-			if pName ~= "" and _G.matchedPlayers and _G.matchedPlayers[pName] then
-				activeVenue = _G.matchedPlayers[pName]
-				break
-			end
-		end
-		if not activeVenue then
-			activeVenue = "4PLAYER" -- Fallback
-		end
-		activeVenueName = activeVenue
+		local activeVenue = venueName
 		
 		-- 해당 공연장(venue)의 허용 역할 리스트
 		local allowedRoles = VenueAllowedRoles[activeVenue] or VenueAllowedRoles["4PLAYER"]
@@ -635,8 +660,8 @@ local function StartGame()
 				if pName ~= "" then
 					activeRoles[pName] = role
 				else
-					local npcLevel = getHostNPCLevel(role)
-					local customName = getHostNPCName(role)
+					local npcLevel = getHostNPCLevel(activeVenue, role)
+					local customName = getHostNPCName(activeVenue, role)
 					local levelNames = {[1] = "루키", [2] = "인디", [3] = "메이저", [4] = "스타", [5] = "레전드"}
 					local lvlName = levelNames[npcLevel] or "루키"
 					local botName = "[LV" .. tostring(npcLevel) .. " " .. lvlName .. "] " .. customName
@@ -691,10 +716,10 @@ local function StartGame()
 			print("[RhythmServer] Difficulty set to:", activeSongData.SelectedDifficulty)
 		end
 
-		StartSong:FireAllClients(gameStartTime, activeRoles, activeVenue, selectedSong, choices)
+		broadcastToVenue(activeVenue, StartSong, gameStartTime, activeRoles, activeVenue, selectedSong, choices)
 		
 		-- 초기 게임 상태 동기화
-		SyncGameStatus:FireAllClients(gameStatus.Score, gameStatus.Combo, gameStatus.Fever, gameStatus.FeverActive, gameStatus.IndividualScores, gameStatus.IndividualCombos)
+		broadcastToVenue(activeVenue, SyncGameStatus, gameStatus.Score, gameStatus.Combo, gameStatus.Fever, gameStatus.FeverActive, gameStatus.IndividualScores, gameStatus.IndividualCombos)
 		print("[RhythmServer] Game starting at:", gameStartTime, "in venue:", activeVenue)
 		
 		-- 공연장 내 무대 위에 관객 및 봇 스폰
@@ -784,7 +809,8 @@ local function StartGame()
 					local p = Players:FindFirstChild(pName)
 					if p then
 						-- 노트수 기록 및 미스카운트 초기화
-						local rawNotes = SongData:GetActiveNotes(role)
+						local activeSong = SongData.Songs[selectedSong]
+						local rawNotes = activeSong and activeSong:GetActiveNotes(role) or {}
 						local totalNotes = rawNotes and #rawNotes or 1
 						gameStatus.IndividualTotalNotes[pName] = totalNotes
 						gameStatus.IndividualMisses[pName] = 0
@@ -819,10 +845,10 @@ local function StartGame()
 								
 								-- 기타나 베이스는 무대 위 정적 악기를 숨기고 등 뒤에 슬링 웰딩
 								if role == "Guitar" then
-									slingInstrument(char, activeVenueName .. "_GuitarBody", activeVenueName .. "_GuitarNeck", themeColors.Guitar, vModel, performanceGroup)
+									slingInstrument(char, activeVenue .. "_GuitarBody", activeVenue .. "_GuitarNeck", themeColors.Guitar, vModel, performanceGroup)
 									print(string.format("[RhythmServer] Guitar slung on player '%s'.", pName))
 								elseif role == "Bass" then
-									slingInstrument(char, activeVenueName .. "_BassBody", activeVenueName .. "_BassNeck", themeColors.Bass, vModel, performanceGroup)
+									slingInstrument(char, activeVenue .. "_BassBody", activeVenue .. "_BassNeck", themeColors.Bass, vModel, performanceGroup)
 									print(string.format("[RhythmServer] Bass slung on player '%s'.", pName))
 								end
 							end
@@ -835,8 +861,8 @@ local function StartGame()
 				end)
 			else
 				-- 비어있는 역할은 NPC 봇 스폰
-				local npcLevel = getHostNPCLevel(role)
-				local customName = getHostNPCName(role)
+				local npcLevel = getHostNPCLevel(activeVenue, role)
+				local customName = getHostNPCName(activeVenue, role)
 				if performanceGroup then
 					local botNPC = createBandBotNPC(role, targetPos + Vector3.new(0, 1.25, 0), facingDir, themeColors[role], npcLevel, customName)
 					botNPC.Parent = performanceGroup
@@ -845,9 +871,9 @@ local function StartGame()
 					if role == "Drum" and drumSeat then
 						botNPC:SetPrimaryPartCFrame(CFrame.new(targetPos + Vector3.new(0, 8.1, 0), targetPos + Vector3.new(0, 8.1, 0) + facingDir))
 					elseif role == "Guitar" then
-						slingInstrument(botNPC, activeVenueName .. "_GuitarBody", activeVenueName .. "_GuitarNeck", themeColors.Guitar, vModel, performanceGroup)
+						slingInstrument(botNPC, activeVenue .. "_GuitarBody", activeVenue .. "_GuitarNeck", themeColors.Guitar, vModel, performanceGroup)
 					elseif role == "Bass" then
-						slingInstrument(botNPC, activeVenueName .. "_BassBody", activeVenueName .. "_BassNeck", themeColors.Bass, vModel, performanceGroup)
+						slingInstrument(botNPC, activeVenue .. "_BassBody", activeVenue .. "_BassNeck", themeColors.Bass, vModel, performanceGroup)
 					end
 				end
 				
@@ -860,7 +886,8 @@ local function StartGame()
 				print("[RhythmServer] Spawning NPC Bot for unoccupied role:", role, "Level (Cost Profile):", lvlName, "Name:", customName)
 				
 				task.spawn(function()
-					local rawNotes = SongData:GetActiveNotes(role)
+					local activeSong = SongData.Songs[selectedSong]
+					local rawNotes = activeSong and activeSong:GetActiveNotes(role) or {}
 					if not rawNotes or #rawNotes == 0 then
 						warn("[RhythmServer] No notes found for role:", role)
 						return
@@ -896,7 +923,7 @@ local function StartGame()
 							end
 						end
 						
-						registerHit(botName, judgment)
+						registerHit(activeVenue, botName, judgment)
 					end
 					print("[RhythmServer] NPC Bot for role", role, "finished playing.")
 				end)
@@ -907,7 +934,8 @@ local function StartGame()
 		task.spawn(function()
 			local maxNoteTime = 0
 			for _, role in ipairs(possibleRoles) do
-				local rawNotes = SongData:GetActiveNotes(role)
+				local activeSong = SongData.Songs[selectedSong]
+				local rawNotes = activeSong and activeSong:GetActiveNotes(role) or {}
 				if rawNotes then
 					for _, note in ipairs(rawNotes) do
 						if note.time and note.time > maxNoteTime then
@@ -923,7 +951,7 @@ local function StartGame()
 			
 			task.wait(waitDuration)
 			if gameStatus.Running then
-				EndPerformance()
+				EndPerformance(activeVenue)
 			end
 		end)
 	end, function(e)
@@ -935,20 +963,22 @@ local function StartGame()
 		-- 에러 내용을 클라이언트에 노출하며 게임 종료
 		task.spawn(function()
 			_G.LastServerError = err
-			EndPerformance(true) -- failed = true
+			EndPerformance(venueName, true) -- failed = true
 		end)
 	end
 end
 
 -- 게임 시작 조건 체크 및 카운트다운
-local function checkStartConditions()
+local function checkStartConditions(venueName)
+	local lobbyStatus = lobbyStatuses[venueName]
+	local gameStatus = gameStatuses[venueName]
 	-- 최소 1명 이상이 파트를 골라야 함
 	local hasAnyPlayer = (lobbyStatus.Drum ~= "" or lobbyStatus.Guitar ~= "" or lobbyStatus.Bass ~= "" or lobbyStatus.Keyboard ~= "")
 	if not hasAnyPlayer then
-		if countdownActive then
-			countdownActive = false
-			if countdownThread then task.cancel(countdownThread) end
-			print("[RhythmServer] Starting cancelled: No players selected roles.")
+		if countdownActives[venueName] then
+			countdownActives[venueName] = false
+			if countdownThreads[venueName] then task.cancel(countdownThreads[venueName]) end
+			print("[RhythmServer] Starting cancelled for " .. venueName .. ": No players selected roles.")
 		end
 		return
 	end
@@ -968,34 +998,31 @@ local function checkStartConditions()
 	end
 	
 	if allReady and activeCount > 0 then
-		if not countdownActive then
-			countdownActive = true
-			print("[RhythmServer] Starting countdown...")
-			countdownThread = task.spawn(function()
+		if not countdownActives[venueName] then
+			countdownActives[venueName] = true
+			print("[RhythmServer] Starting countdown for " .. venueName .. "...")
+			countdownThreads[venueName] = task.spawn(function()
 				task.wait(2) -- 대기 시간 후 게임 자동 시작
-				if countdownActive then
-					countdownActive = false
-					StartGame()
+				if countdownActives[venueName] then
+					countdownActives[venueName] = false
+					StartGame(venueName)
 				end
 			end)
 		end
 	else
-		if countdownActive then
-			countdownActive = false
-			if countdownThread then task.cancel(countdownThread) end
-			print("[RhythmServer] Starting cancelled: Not all active players are ready.")
+		if countdownActives[venueName] then
+			countdownActives[venueName] = false
+			if countdownThreads[venueName] then task.cancel(countdownThreads[venueName]) end
+			print("[RhythmServer] Starting cancelled for " .. venueName .. ": Not all active players are ready.")
 		end
 	end
 end
 
 local function isPlayerInMatch(playerName)
-	if not gameStatus.Running then return false end
-	for _, role in ipairs(possibleRoles) do
-		if lobbyStatus[role] == playerName then
-			return true
-		end
-	end
-	return false
+	local venueName = getPlayerVenue(playerName)
+	if not venueName then return false end
+	local gameStatus = gameStatuses[venueName]
+	return gameStatus.Running
 end
 
 local function setupCharacterRespawnHandling(player)
@@ -1003,9 +1030,13 @@ local function setupCharacterRespawnHandling(player)
 		local humanoid = character:WaitForChild("Humanoid", 10)
 		if humanoid then
 			humanoid.Died:Connect(function()
-				if gameStatus.Running and isPlayerInMatch(player.Name) then
-					print(string.format("[RhythmServer] Player %s died/reset during match. Ending performance.", player.Name))
-					EndPerformance(true) -- failed = true
+				local venueName = getPlayerVenue(player.Name)
+				if venueName then
+					local gameStatus = gameStatuses[venueName]
+					if gameStatus.Running then
+						print(string.format("[RhythmServer] Player %s died/reset during match. Ending performance in venue %s.", player.Name, venueName))
+						EndPerformance(venueName, true) -- failed = true
+					end
 				end
 			end)
 		end
@@ -1025,37 +1056,46 @@ end
 -- 플레이어 접속 및 해제 처리
 ------------------------------------------------
 Players.PlayerAdded:Connect(function(player)
-	lobbyStatus.Ready[player.Name] = false
 	setupCharacterRespawnHandling(player)
-	broadcastLobbyStatus()
 	print("[RhythmServer] Player joined lobby:", player.Name)
 end)
 
 Players.PlayerRemoving:Connect(function(player)
 	-- 플레이어 퇴장 시 역할 반납
 	local name = player.Name
-	if lobbyStatus.Drum == name then lobbyStatus.Drum = "" end
-	if lobbyStatus.Guitar == name then lobbyStatus.Guitar = "" end
-	if lobbyStatus.Bass == name then lobbyStatus.Bass = "" end
-	if lobbyStatus.Keyboard == name then lobbyStatus.Keyboard = "" end
-	lobbyStatus.Ready[name] = nil
-	
-	broadcastLobbyStatus()
-	checkStartConditions()
-	print("[RhythmServer] Player left lobby:", name)
-	
-	-- 게임 도중 나가고 남은 인원이 없으면 게임 종료
-	if gameStatus.Running then
-		local hasAnyLeft = false
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p.Name == lobbyStatus.Drum or p.Name == lobbyStatus.Guitar or p.Name == lobbyStatus.Bass or p.Name == lobbyStatus.Keyboard then
-				hasAnyLeft = true
-				break
-			end
+	local venueName = getPlayerVenue(name)
+	if venueName then
+		local lobbyStatus = lobbyStatuses[venueName]
+		local gameStatus = gameStatuses[venueName]
+		
+		if lobbyStatus.Drum == name then lobbyStatus.Drum = "" end
+		if lobbyStatus.Guitar == name then lobbyStatus.Guitar = "" end
+		if lobbyStatus.Bass == name then lobbyStatus.Bass = "" end
+		if lobbyStatus.Keyboard == name then lobbyStatus.Keyboard = "" end
+		lobbyStatus.Ready[name] = nil
+		lobbyStatus.UserSongs[name] = nil
+		
+		if _G.matchedPlayers then
+			_G.matchedPlayers[name] = nil
 		end
-		if not hasAnyLeft then
-			EndPerformance()
-			print("[RhythmServer] All active players left. Game reset and cleaned up.")
+		
+		broadcastLobbyStatus(venueName)
+		checkStartConditions(venueName)
+		print("[RhythmServer] Player left lobby:", name, "for venue", venueName)
+		
+		-- 게임 도중 나가고 남은 인원이 없으면 게임 종료
+		if gameStatus.Running then
+			local hasAnyLeft = false
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p.Name == lobbyStatus.Drum or p.Name == lobbyStatus.Guitar or p.Name == lobbyStatus.Bass or p.Name == lobbyStatus.Keyboard then
+					hasAnyLeft = true
+					break
+				end
+			end
+			if not hasAnyLeft then
+				EndPerformance(venueName)
+				print("[RhythmServer] All active players left. Game reset and cleaned up for venue:", venueName)
+			end
 		end
 	end
 end)
@@ -1064,8 +1104,13 @@ end)
 -- 역할 선택 처리
 ------------------------------------------------
 SelectRole.OnServerEvent:Connect(function(player, role)
-	if gameStatus.Running then return end
 	local name = player.Name
+	local venueName = getPlayerVenue(name)
+	if not venueName then return end
+	local lobbyStatus = lobbyStatuses[venueName]
+	local gameStatus = gameStatuses[venueName]
+	
+	if gameStatus.Running then return end
 	
 	-- 1. 기존에 맡고 있던 역할 해제
 	if lobbyStatus.Drum == name then lobbyStatus.Drum = "" end
@@ -1131,17 +1176,22 @@ SelectRole.OnServerEvent:Connect(function(player, role)
 		end
 	end
 	
-	broadcastLobbyStatus()
-	checkStartConditions()
-	print("[RhythmServer]", name, "role processing complete for role:", role)
+	broadcastLobbyStatus(venueName)
+	checkStartConditions(venueName)
+	print("[RhythmServer]", name, "role processing complete for role:", role, "for venue", venueName)
 end)
 
 ------------------------------------------------
 -- 준비 상태 토글 처리
 ------------------------------------------------
 ToggleReady.OnServerEvent:Connect(function(player)
-	if gameStatus.Running then return end
 	local name = player.Name
+	local venueName = getPlayerVenue(name)
+	if not venueName then return end
+	local lobbyStatus = lobbyStatuses[venueName]
+	local gameStatus = gameStatuses[venueName]
+	
+	if gameStatus.Running then return end
 	
 	-- 파트를 선택한 플레이어만 준비 완료 가능
 	local hasRole = (lobbyStatus.Drum == name or lobbyStatus.Guitar == name or lobbyStatus.Bass == name or lobbyStatus.Keyboard == name)
@@ -1149,15 +1199,16 @@ ToggleReady.OnServerEvent:Connect(function(player)
 	
 	lobbyStatus.Ready[name] = not (lobbyStatus.Ready[name] or false)
 	
-	broadcastLobbyStatus()
-	checkStartConditions()
-	print("[RhythmServer]", name, "toggled ready:", lobbyStatus.Ready[name])
+	broadcastLobbyStatus(venueName)
+	checkStartConditions(venueName)
+	print("[RhythmServer]", name, "toggled ready:", lobbyStatus.Ready[name], "for venue", venueName)
 end)
 
 ------------------------------------------------
 -- 판정 및 실시간 점수/피버 동기화 처리
 ------------------------------------------------
-function registerHit(playerName, judgment)
+function registerHit(venueName, playerName, judgment)
+	local gameStatus = gameStatuses[venueName]
 	if not gameStatus.Running then return end
 	
 	-- 점수 판정 가중치
@@ -1196,7 +1247,7 @@ function registerHit(playerName, judgment)
 					
 					-- 모든 클라이언트에 DROP 알림 전송 및 게임 종료
 					task.spawn(function()
-						EndPerformance(true) -- failed = true
+						EndPerformance(venueName, true) -- failed = true
 					end)
 					return
 				end
@@ -1249,7 +1300,7 @@ function registerHit(playerName, judgment)
 				if gameStatus.Running then
 					gameStatus.FeverActive = false
 					gameStatus.Fever = 0
-					SyncGameStatus:FireAllClients(gameStatus.Score, gameStatus.Combo, gameStatus.Fever, gameStatus.FeverActive, gameStatus.IndividualScores, gameStatus.IndividualCombos)
+					broadcastToVenue(venueName, SyncGameStatus, gameStatus.Score, gameStatus.Combo, gameStatus.Fever, gameStatus.FeverActive, gameStatus.IndividualScores, gameStatus.IndividualCombos)
 					print("[RhythmServer] FEVER MODE ENDED.")
 				end
 			end)
@@ -1257,30 +1308,43 @@ function registerHit(playerName, judgment)
 	end
 	
 	-- 모든 플레이어에게 점수 상황 및 연주자 판정 브로드캐스트
-	SyncGameStatus:FireAllClients(gameStatus.Score, gameStatus.Combo, gameStatus.Fever, gameStatus.FeverActive, gameStatus.IndividualScores, gameStatus.IndividualCombos)
-	HitNote:FireAllClients(playerName, judgment)
+	broadcastToVenue(venueName, SyncGameStatus, gameStatus.Score, gameStatus.Combo, gameStatus.Fever, gameStatus.FeverActive, gameStatus.IndividualScores, gameStatus.IndividualCombos)
+	broadcastToVenue(venueName, HitNote, playerName, judgment)
 end
 
 HitNote.OnServerEvent:Connect(function(player, judgment)
-	registerHit(player.Name, judgment)
+	local venueName = getPlayerVenue(player.Name)
+	if venueName then
+		registerHit(venueName, player.Name, judgment)
+	end
 end)
 
 SelectSong.OnServerEvent:Connect(function(player, nextSong)
+	local venueName = getPlayerVenue(player.Name)
+	if not venueName then return end
+	local lobbyStatus = lobbyStatuses[venueName]
+	local gameStatus = gameStatuses[venueName]
+	
 	if gameStatus.Running then return end
 	if nextSong == "DontCry" or nextSong == "FunUpbeat" or nextSong == "Random" then
 		lobbyStatus.UserSongs[player.Name] = nextSong
-		broadcastLobbyStatus()
-		print("[RhythmServer] Player", player.Name, "selected song:", nextSong)
+		broadcastLobbyStatus(venueName)
+		print("[RhythmServer] Player", player.Name, "selected song:", nextSong, "for venue", venueName)
 	end
 end)
 
 SelectDifficulty.OnServerEvent:Connect(function(player, difficultyKey)
+	local venueName = getPlayerVenue(player.Name)
+	if not venueName then return end
+	local lobbyStatus = lobbyStatuses[venueName]
+	local gameStatus = gameStatuses[venueName]
+	
 	if gameStatus.Running then return end
 	local valid = {Difficulty5 = true, Difficulty4 = true, Difficulty3 = true}
 	if valid[difficultyKey] then
 		lobbyStatus.SelectedDifficulty = difficultyKey
-		broadcastLobbyStatus()
-		print("[RhythmServer] Player", player.Name, "set difficulty:", difficultyKey)
+		broadcastLobbyStatus(venueName)
+		print("[RhythmServer] Player", player.Name, "set difficulty:", difficultyKey, "for venue", venueName)
 	end
 end)
 
